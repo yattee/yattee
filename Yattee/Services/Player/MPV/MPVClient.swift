@@ -100,6 +100,9 @@ protocol MPVClientDelegate: AnyObject {
     func mpvClient(_ client: MPVClient, didUpdateCacheState cacheState: MPVCacheState)
     func mpvClient(_ client: MPVClient, didUpdateTrackList tracks: [MPVTrack])
     func mpvClientDidEndFile(_ client: MPVClient, reason: MPVEndFileReason, errorCode: Int32, errorString: String?)
+    /// mpv reset playback because audio timestamps jumped by 5 s or more
+    /// ("Reset playback due to audio timestamp reset").
+    func mpvClientDidResetPlaybackForAudioTimestamp(_ client: MPVClient)
 }
 
 enum MPVEndFileReason {
@@ -254,6 +257,14 @@ final class MPVClient: @unchecked Sendable {
 
         if prefix == "ao/avfoundation", text.hasPrefix("restarting due to system notification") {
             reloadAudioOutputIfPaused()
+        }
+
+        // Logged at warn level, so it arrives even without verbose logging.
+        if prefix == "cplayer", text.hasPrefix("Reset playback due to audio timestamp reset") {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.delegate?.mpvClientDidResetPlaybackForAudioTimestamp(self)
+            }
         }
 
         logBufferLock.lock()
@@ -764,6 +775,22 @@ final class MPVClient: @unchecked Sendable {
         // flags: "select" to auto-select, "auto" for default behavior, "cached" for cached
         let args = ["audio-add", url.absoluteString, "select"]
         _ = commandUnsafe(args)
+    }
+
+    /// Re-open the selected audio track from its URL (`audio-reload`). mpv
+    /// creates a fresh demuxer and seeks it to the current playback position.
+    /// Returns false when the selected audio track is not an external file
+    /// (EDL or muxed streams), so the caller can fall back to a full reload.
+    func reloadExternalAudioTrack() async -> Bool {
+        await withCheckedContinuation { continuation in
+            mpvQueue.async { [weak self] in
+                guard let self, self.mpv != nil, !self.isDestroyed else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                continuation.resume(returning: self.commandUnsafe(["audio-reload"]))
+            }
+        }
     }
 
     /// Adds pending audio track if any. Must be called on mpvQueue.
