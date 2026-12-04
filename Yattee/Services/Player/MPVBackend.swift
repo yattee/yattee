@@ -107,6 +107,17 @@ final class MPVBackend: PlayerBackend {
     private let bufferStallTimeout: TimeInterval = 30  // Trigger refresh after 30 seconds of stall
     private var bufferStallCheckTask: Task<Void, Never>?
 
+    // Audio timestamp-reset recovery (see handleAudioTimestampReset)
+    private var loadedStreamIsLive = false
+    private var audioDesyncCheckPending = false
+    private var audioDesyncRecoveryCount = 0
+    /// A/V offset above which a timestamp reset counts as a desync.
+    private static let audioDesyncThreshold: Double = 3
+    /// Audio-track reloads per file before falling back to a stream refresh.
+    private static let maxAudioTrackReloads = 3
+    /// One-second A/V samples taken after a reset before calling it in sync.
+    private static let audioDesyncCheckSamples = 8
+
     // Periodic playback stats logging so exported user logs can diagnose
     // stuttering / cache starvation remotely (GitHub #947/#949)
     private var playbackStatsTask: Task<Void, Never>?
@@ -451,6 +462,9 @@ final class MPVBackend: PlayerBackend {
         currentStream = stream
         retryCount = 0
         loadedStreamHasVideo = !stream.isAudioOnly
+        loadedStreamIsLive = stream.isLive
+        audioDesyncCheckPending = false
+        audioDesyncRecoveryCount = 0
 
         // Reset retry state in UI
         delegate?.backend(self, didUpdateRetryState: 0, maxRetries: maxRetries, isRetrying: false, exhausted: false)
@@ -1626,6 +1640,12 @@ extension MPVBackend: MPVClientDelegate {
         }
     }
 
+    nonisolated func mpvClientDidResetPlaybackForAudioTimestamp(_ client: MPVClient) {
+        Task { @MainActor [weak self] in
+            self?.handleAudioTimestampReset()
+        }
+    }
+
     // MARK: - Event Handlers
 
     private func handlePropertyChange(property: String, value: Any?) {
@@ -2036,6 +2056,86 @@ extension MPVBackend: MPVClientDelegate {
         default:
             break
         }
+    }
+
+    // MARK: - Audio Desync Recovery
+
+    /// Handles mpv's "Reset playback due to audio timestamp reset": the audio
+    /// decoder received packets whose timestamps jumped by 5 s or more.
+    ///
+    /// When a separate audio stream's connection is dropped and the reconnect
+    /// returns data from an earlier point in the file, mpv plays that old
+    /// audio and video waits for it: the picture freezes while audio repeats
+    /// content from minutes earlier. mpv reports no error or buffering, and
+    /// `time-pos` stays at the video position. Re-opening the audio track
+    /// gives it a fresh demuxer, seeked to that position. A plain seek does not
+    /// recover: the bad data has corrupted the audio demuxer's fragment index.
+    ///
+    /// The reset restarts playback, and right after that restart `avsync`
+    /// reads 0 even when the audio is minutes behind. So the check samples for
+    /// several seconds and also compares `audio-pts` with `time-pos`, which
+    /// shows the gap immediately. Two out-of-sync samples in a row are needed,
+    /// because `time-pos` briefly reports the last seek target at the reset.
+    private func handleAudioTimestampReset() {
+        guard !loadedStreamIsLive, loadedStreamHasVideo, !isInitialLoading, !audioDesyncCheckPending else { return }
+        audioDesyncCheckPending = true
+        let loadingID = currentLoadingID
+        LoggingService.shared.warning("MPV: Audio timestamp reset, checking A/V sync", category: .mpv)
+
+        Task { @MainActor [weak self] in
+            defer { self?.audioDesyncCheckPending = false }
+            var outOfSyncSamples = 0
+            var summary = "no samples"
+
+            for _ in 0..<Self.audioDesyncCheckSamples {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.currentLoadingID == loadingID, let client = self.mpvClient else { return }
+
+                let avsync = await client.getDoubleAsync("avsync") ?? 0
+                let audioPts = await client.getDoubleAsync("audio-pts")
+                let timePos = await client.getDoubleAsync("time-pos")
+                var ptsGap = 0.0
+                if let audioPts, let timePos { ptsGap = audioPts - timePos }
+                summary = "avsync=\(Self.format(avsync))s, audio-pts=\(audioPts.map(Self.format) ?? "n/a")s, "
+                    + "time-pos=\(timePos.map(Self.format) ?? "n/a")s"
+                LoggingService.shared.debug("MPV: A/V check after audio timestamp reset: \(summary)", category: .mpv)
+
+                if max(abs(avsync), abs(ptsGap)) > Self.audioDesyncThreshold {
+                    outOfSyncSamples += 1
+                } else {
+                    outOfSyncSamples = 0
+                }
+                if outOfSyncSamples >= 2 {
+                    await self.recoverFromAudioDesync(client: client, summary: summary, resumeTime: timePos ?? self.currentTime)
+                    return
+                }
+            }
+
+            LoggingService.shared.info("MPV: A/V in sync after audio timestamp reset (\(summary))", category: .mpv)
+        }
+    }
+
+    /// Re-opens the external audio track, or refreshes the stream when that is
+    /// not possible (EDL or muxed audio) or has been tried too often.
+    private func recoverFromAudioDesync(client: MPVClient, summary: String, resumeTime: Double) async {
+        audioDesyncRecoveryCount += 1
+        if audioDesyncRecoveryCount <= Self.maxAudioTrackReloads,
+           await client.reloadExternalAudioTrack() {
+            LoggingService.shared.warning(
+                "MPV: Audio out of sync after timestamp reset (\(summary)) - reloaded audio track",
+                category: .mpv
+            )
+        } else {
+            LoggingService.shared.warning(
+                "MPV: Audio out of sync after timestamp reset (\(summary)) - requesting stream refresh at \(Self.format(resumeTime))s",
+                category: .mpv
+            )
+            delegate?.backend(self, didRequestStreamRefresh: resumeTime)
+        }
+    }
+
+    private static func format(_ value: Double) -> String {
+        String(format: "%.2f", value)
     }
 
     // MARK: - Buffer Stall Detection
