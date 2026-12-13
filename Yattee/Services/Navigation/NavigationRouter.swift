@@ -25,6 +25,11 @@ final class NavigationRouter {
     /// renamed channel or playlist keeps its stack.
     private(set) var stacks: [String: [NavigationDestination]] = [:]
 
+    /// How many times each own-stack section was popped to its root, keyed by
+    /// `SidebarItem.id`. Such a stack has no path to clear, so its view takes
+    /// this as its identity and a new value rebuilds it at the root.
+    private(set) var ownStackResets: [String: Int] = [:]
+
     /// Search field text, shared so it survives a layout swap.
     var searchText = ""
 
@@ -36,6 +41,20 @@ final class NavigationRouter {
     /// (the iPhone tab bar, unless the user added the tab). Home presents its
     /// Settings sheet and clears it.
     var pendingSettingsSheet = false
+
+    /// Sections whose navigation stack keeps its own path instead of the
+    /// router's, so `push` cannot reach them. On tvOS, Settings opens its
+    /// pages with view-destination links; a stack bound to the router's path
+    /// dropped those pages whenever the tab view redrew, so changing a setting
+    /// closed the page it was on. Remote Control opens a device's remote the
+    /// same way.
+    @ObservationIgnored var sectionsWithOwnStack: Set<SidebarItem> = {
+        #if os(tvOS)
+        [.settings, .remoteControl]
+        #else
+        []
+        #endif
+    }()
 
     @ObservationIgnored private var hasAppliedStartupTab = false
     @ObservationIgnored private var isSidebarManagerConfigured = false
@@ -65,8 +84,13 @@ final class NavigationRouter {
         stacks[item.id] ?? []
     }
 
-    /// Pushes a destination onto the selected section's stack.
+    /// Pushes a destination onto the selected section's stack. A section that
+    /// keeps its own stack cannot show it, so the push goes to Home instead of
+    /// vanishing.
     func push(_ destination: NavigationDestination) {
+        if sectionsWithOwnStack.contains(selection) {
+            selection = .home
+        }
         var destination = destination
         // A row hands out the same context on every tap until it re-renders,
         // so a page pushed again must not inherit the earlier page's position.
@@ -78,7 +102,20 @@ final class NavigationRouter {
     }
 
     func popToRoot(_ item: SidebarItem? = nil) {
-        stacks[(item ?? selection).id] = []
+        let item = item ?? selection
+        stacks[item.id] = []
+        if sectionsWithOwnStack.contains(item) {
+            ownStackResets[item.id, default: 0] += 1
+        }
+    }
+
+    /// The identity for an own-stack section's `NavigationStack`. It changes
+    /// on each `popToRoot`, which closes the section's pages without their
+    /// `dismiss()`. On tvOS a page's `dismiss()` after the selection moved
+    /// popped the newly selected section's stack instead, so a page that
+    /// `push` had just redirected to Home was lost.
+    func stackIdentity(for item: SidebarItem) -> Int {
+        ownStackResets[item.id] ?? 0
     }
 
     func select(_ item: SidebarItem) {

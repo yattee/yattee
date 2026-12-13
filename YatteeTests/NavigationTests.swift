@@ -1078,3 +1078,88 @@ struct XCallbackTests {
         #expect(URLRouter().route(url("yattee://x-callback-url/play?url=https://youtu.be/abc")) == nil)
     }
 }
+
+// MARK: - Sections With Their Own Stack
+
+@Suite("Sections with their own stack")
+@MainActor
+struct SectionsWithOwnStackTests {
+    @Test("A push while such a section is selected lands on Home")
+    func pushFromOwnStackSectionGoesHome() {
+        let router = NavigationRouter()
+        router.sectionsWithOwnStack = [.settings]
+        router.select(.settings)
+
+        router.push(.channel("UC1", .global(provider: ContentSource.youtubeProvider)))
+
+        #expect(router.selection == .home)
+        #expect(router.stack(for: .home).count == 1)
+        #expect(router.stack(for: .settings).isEmpty)
+    }
+
+    @Test("Other sections still push onto their own stack")
+    func pushElsewhereIsUnchanged() {
+        let router = NavigationRouter()
+        router.sectionsWithOwnStack = [.settings]
+        router.select(.search)
+
+        router.push(.video(.id(.global("v1"))))
+
+        #expect(router.selection == .search)
+        #expect(router.stack(for: .search) == [.video(.id(.global("v1")))])
+    }
+
+    @Test("Popping an own-stack section to its root gives its stack a new identity")
+    func popToRootRebuildsOwnStack() {
+        let router = NavigationRouter()
+        router.sectionsWithOwnStack = [.settings]
+        let before = router.stackIdentity(for: .settings)
+
+        router.popToRoot(.settings)
+
+        #expect(router.stackIdentity(for: .settings) != before)
+    }
+
+    @Test("A section with a router path keeps its identity when popped")
+    func popToRootKeepsPathStackIdentity() {
+        let router = NavigationRouter()
+        router.sectionsWithOwnStack = [.settings]
+        router.select(.search)
+        router.push(.video(.id(.global("v1"))))
+        let before = router.stackIdentity(for: .search)
+
+        router.popToRoot(.search)
+
+        #expect(router.stackIdentity(for: .search) == before)
+        #expect(router.stack(for: .search).isEmpty)
+    }
+
+    /// Checks the router's part only: Home keeps the page and Settings gets a
+    /// new stack identity. The lost page itself came from a Settings page's
+    /// dismiss() in the view layer, which no unit test reaches; a tvOS UI
+    /// test with a temporary hook checked that part.
+    @Test("Leaving Settings after a redirected push rebuilds Settings and leaves Home's stack alone")
+    func leavingSettingsAfterRedirectRebuildsSettings() {
+        let router = NavigationRouter()
+        router.sectionsWithOwnStack = [.settings]
+        router.select(.settings)
+        let settingsIdentity = router.stackIdentity(for: .settings)
+
+        router.push(.channel("UC1", .global(provider: ContentSource.youtubeProvider)))
+        // What UnifiedTabView does on the selection change.
+        router.popToRoot(.settings)
+
+        #expect(router.selection == .home)
+        #expect(router.stack(for: .home).count == 1)
+        #expect(router.stackIdentity(for: .settings) != settingsIdentity)
+    }
+
+    @Test("Only tvOS gives Settings and Remote Control their own stack by default")
+    func platformDefault() {
+        #if os(tvOS)
+        #expect(NavigationRouter().sectionsWithOwnStack == [.settings, .remoteControl])
+        #else
+        #expect(NavigationRouter().sectionsWithOwnStack.isEmpty)
+        #endif
+    }
+}

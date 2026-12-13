@@ -20,6 +20,9 @@ struct TVSidebarDetailContainer<Content: View>: View {
     var showsDismissButton: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appEnvironment) private var appEnvironment
+    /// The section selected when this page appeared.
+    @State private var section: SidebarItem?
 
     init(
         systemImage: String? = nil,
@@ -69,7 +72,18 @@ struct TVSidebarDetailContainer<Content: View>: View {
                     }
                 }
             }
+            .onAppear {
+                if section == nil { section = appEnvironment?.navigationCoordinator.router.selection }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .yatteeTVForcePopDetail)) { _ in
+                // A page in Settings or Remote Control is closed by the router
+                // rebuilding that stack (NavigationRouter.stackIdentity). Its
+                // dismiss() here would run after the selection moved, and it
+                // popped the new section's stack: a page that push() had just
+                // redirected to Home was lost.
+                if let section, appEnvironment?.navigationCoordinator.router.sectionsWithOwnStack.contains(section) == true {
+                    return
+                }
                 dismiss()
             }
     }
