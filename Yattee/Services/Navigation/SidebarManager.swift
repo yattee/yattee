@@ -71,6 +71,7 @@ final class SidebarManager {
     private weak var subscriptionService: SubscriptionService?
     private weak var remotePlaylistsCache: RemotePlaylistsCache?
     private weak var contextValidator: DataContextValidator?
+    private weak var credentialIdentityScope: CredentialIdentityScope?
     private var cancellables = Set<AnyCancellable>()
 
     /// The context the sections follow — the same fallback the data screens
@@ -104,7 +105,8 @@ final class SidebarManager {
         accountsManager: AccountsManager? = nil,
         subscriptionService: SubscriptionService? = nil,
         remotePlaylistsCache: RemotePlaylistsCache? = nil,
-        contextValidator: DataContextValidator? = nil
+        contextValidator: DataContextValidator? = nil,
+        credentialIdentityScope: CredentialIdentityScope? = nil
     ) {
         self.dataManager = dataManager
         self.settingsManager = settingsManager
@@ -114,6 +116,7 @@ final class SidebarManager {
         self.subscriptionService = subscriptionService
         self.remotePlaylistsCache = remotePlaylistsCache
         self.contextValidator = contextValidator
+        self.credentialIdentityScope = credentialIdentityScope
         loadData()
     }
 
@@ -384,6 +387,11 @@ final class SidebarManager {
         NotificationCenter.default.publisher(for: .dataContextDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
+                // While the identity scope is unresolved the effective context
+                // can read as local, and refreshing then emptied the account's
+                // channels. A tokenless scope does this on every wake; its
+                // resolution posts this notification again (see FeedOwner).
+                if let scope = self?.credentialIdentityScope, scope.current == nil { return }
                 // A fresh visit deserves a fresh attempt, even at a cache that
                 // failed to fill last time.
                 self?.attemptedChannelFetches.removeAll()

@@ -34,6 +34,10 @@ struct InstanceBrowseView: View {
     /// Which account the displayed — or in-flight — account-scoped content is
     /// for, so a change of effective account can be noticed at all.
     @State private var accountContentAccountID: UUID?
+    /// Whose login the account content was loaded for. Kept at its last
+    /// resolved value while the identity scope is unresolved, so a wake-time
+    /// flap compares equal (see FeedOwner).
+    @State private var loadedFeedOwner: FeedOwner?
     @State private var feedVideos: [Video] = []
     @State private var feedSubscriptions: [Channel] = []
 
@@ -622,7 +626,8 @@ struct InstanceBrowseView: View {
             
             // Load watch entries for hide watched feature
             loadWatchEntries()
-            
+
+            recordFeedOwner()
             await startContentLoad()
         }
         .onReceive(NotificationCenter.default.publisher(for: .watchHistoryDidChange)) { _ in
@@ -645,11 +650,7 @@ struct InstanceBrowseView: View {
         // playlists these are. Nothing else here would notice: the instance,
         // the tab and the "already has data" shortcut are all unchanged.
         .onReceive(NotificationCenter.default.publisher(for: .dataContextDidChange)) { _ in
-            discardAccountScopedContent()
-            refreshLoginState()
-            if !resetSelectedTabIfUnavailable() {
-                Task { await startContentLoad() }
-            }
+            handleDataContextDidChange()
         }
         // Same reason, without the context moving: the credential behind this
         // instance's account was replaced.
@@ -1424,6 +1425,33 @@ struct InstanceBrowseView: View {
 
     // MARK: - Data Loading
     
+    /// Records whose content this view loads, for `handleDataContextDidChange()`.
+    private func recordFeedOwner() {
+        if let appEnvironment, let owner = FeedOwner.current(in: appEnvironment) {
+            loadedFeedOwner = owner
+        }
+    }
+
+    /// Discards the account content only when its owner really moved. A
+    /// tokenless identity scope posts this notification twice on every wake
+    /// with no move, and discarding then emptied the feed each time.
+    private func handleDataContextDidChange() {
+        let current = appEnvironment.flatMap { FeedOwner.current(in: $0) }
+        switch FeedOwner.change(from: loadedFeedOwner, to: current) {
+        case .undetermined:
+            LoggingService.shared.debug("Data context notification while the identity is unresolved, keeping the instance content", category: .general)
+        case .unchanged:
+            refreshLoginState()
+        case .changed:
+            loadedFeedOwner = current
+            discardAccountScopedContent()
+            refreshLoginState()
+            if !resetSelectedTabIfUnavailable() {
+                Task { await startContentLoad() }
+            }
+        }
+    }
+
     /// Drops what belonged to the previously selected login.
     ///
     /// Public browsing — popular and trending — is unauthenticated and stays.
@@ -1460,7 +1488,16 @@ struct InstanceBrowseView: View {
 
     /// Handles a change to which account this instance resolves to, whatever
     /// moved it: a status, or an account being added or removed.
+    ///
+    /// While the identity scope is unresolved, the account list is empty for a
+    /// moment: on every wake of a tokenless scope, `.accountsDidChange` comes
+    /// before the resolution. Discarding then emptied the feed, so this waits
+    /// for the resolution, which posts again.
     private func handleEffectiveAccountChange() {
+        guard let appEnvironment, FeedOwner.current(in: appEnvironment) != nil else {
+            LoggingService.shared.debug("Account change while the identity is unresolved, keeping the instance content", category: .general)
+            return
+        }
         let accountChanged = discardAccountScopedContentIfAccountChanged()
         refreshLoginState()
 

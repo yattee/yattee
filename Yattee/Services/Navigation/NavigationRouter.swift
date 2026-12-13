@@ -110,7 +110,8 @@ final class NavigationRouter {
             accountsManager: appEnvironment.accountsManager,
             subscriptionService: appEnvironment.subscriptionService,
             remotePlaylistsCache: appEnvironment.remotePlaylistsCache,
-            contextValidator: appEnvironment.dataContextValidator
+            contextValidator: appEnvironment.dataContextValidator,
+            credentialIdentityScope: appEnvironment.credentialIdentityScope
         )
     }
 

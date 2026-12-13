@@ -293,6 +293,9 @@ struct HomeView: View {
         // account-scoped caches; this re-reads the counts and, when the feed
         // section is on Home, refills the feed the clearing just emptied.
         .onReceive(NotificationCenter.default.publisher(for: .dataContextDidChange)) { _ in
+            // Unresolved identity: wait for the resolution, which posts this
+            // again. Loading now can read local (see FeedOwner).
+            guard appEnvironment?.credentialIdentityScope.current != nil else { return }
             loadData()
             refreshFeedIfNeeded()
         }
