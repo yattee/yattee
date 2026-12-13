@@ -708,6 +708,20 @@ final class MPVClient: @unchecked Sendable {
                 setStringArrayPropertyUnsafe("http-header-fields", [])
             }
 
+            // googlevideo.com serves an open-ended request ("bytes=0-") at about
+            // real-time speed, but a bounded range at full speed: measured
+            // 2.5 Mbit/s against 86 Mbit/s on the same stream link. FFmpeg's
+            // request_size splits each HTTP read into bounded ranges. The value
+            // is set per load, like the headers above, and holds until the next
+            // load: in a googlevideo load it also covers every other stream that
+            // mpv opens, such as a caption. Loads with no googlevideo stream get
+            // no change.
+            let lavfOptions = Self.streamLavfOptions(video: url, audio: audioURL)
+            setPropertyUnsafe("stream-lavf-o", lavfOptions)
+            if !lavfOptions.isEmpty {
+                logDebug("FFmpeg stream options for this load", details: lavfOptions)
+            }
+
             // Determine what to load
             // NOTE: EDL mode doesn't work with HTTP headers - the http-header-fields property
             // only applies to the EDL URL itself, not to the embedded stream URLs.
@@ -748,6 +762,27 @@ final class MPVClient: @unchecked Sendable {
             log("Command", details: args.joined(separator: " "))
             try commandThrowingUnsafe(args)
         }
+    }
+
+    // MARK: - Stream Request Size
+
+    /// The size of each HTTP range request to a throttling host: 10 MiB, the
+    /// chunk size that measured at full speed.
+    static let throttledHostRequestSize = 10 * 1024 * 1024
+
+    /// Whether a host serves open-ended requests slowly and bounded ranges
+    /// fast. Only googlevideo.com is measured to do this.
+    static func isThrottlingHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "googlevideo.com" || host.hasSuffix(".googlevideo.com")
+    }
+
+    /// The `stream-lavf-o` value for one load: bounded range requests when
+    /// the video or the audio comes from a throttling host, otherwise empty,
+    /// which clears a value left by the previous load.
+    static func streamLavfOptions(video: URL, audio: URL?) -> String {
+        let throttled = isThrottlingHost(video) || audio.map(isThrottlingHost) == true
+        return throttled ? "request_size=\(throttledHostRequestSize)" : ""
     }
 
     /// Pending audio URL to be added after file loads (accessed only on mpvQueue).
