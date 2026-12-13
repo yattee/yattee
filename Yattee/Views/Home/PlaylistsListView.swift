@@ -343,6 +343,9 @@ struct PlaylistsListView: View {
         // Selecting another account — or local — changes whose playlists these
         // are, and the previous ones may not be shown for a moment longer.
         .onReceive(NotificationCenter.default.publisher(for: .dataContextDidChange)) { _ in
+            // Unresolved identity: wait for the resolution, which posts this
+            // again. Loading now can read local (see FeedOwner).
+            guard appEnvironment?.credentialIdentityScope.current != nil else { return }
             startLoad()
         }
         // The same, without the context moving: the credential behind the
@@ -938,6 +941,9 @@ struct PlaylistsListView: View {
     }
 
     private func reloadIfEffectiveContextMoved() {
+        // Unresolved identity: the account list is empty for a moment and the
+        // context reads as local. The resolution posts again.
+        guard appEnvironment?.credentialIdentityScope.current != nil else { return }
         guard appEnvironment?.dataContextValidator.effectiveContext != loadedContext else { return }
         startLoad()
     }

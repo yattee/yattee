@@ -27,6 +27,9 @@ struct SubscriptionsView: View {
     /// The effective context the visible subscriptions were loaded for, so a
     /// status change that does not move it does not force a reload.
     @State private var loadedContext: DataContext?
+    /// Whose feed is on screen. Kept at its last resolved value while the
+    /// identity scope is unresolved, so a wake-time flap compares equal.
+    @State private var loadedFeedOwner: FeedOwner?
     /// How many times the feed has been tried again since it last stopped on a
     /// failure that can lift, so each attempt restarts the wait for the next one.
     @State private var feedRetryAttempt = 0
@@ -621,7 +624,7 @@ struct SubscriptionsView: View {
                     // between the account and local without the stored context
                     // moving at all.
                     .onReceive(NotificationCenter.default.publisher(for: .dataContextDidChange)) { _ in
-                        reloadForContextChange()
+                        handleDataContextDidChange()
                     }
                     // Instances count for the same reason: switching one off
                     // moves reads to local without touching the stored context
@@ -1661,6 +1664,32 @@ struct SubscriptionsView: View {
         return true
     }
 
+    /// The login the feed would be loaded for now, or `nil` while the
+    /// identity scope is unresolved.
+    private var currentFeedOwner: FeedOwner? {
+        appEnvironment.flatMap { FeedOwner.current(in: $0) }
+    }
+
+    private func recordFeedOwner() {
+        if let owner = currentFeedOwner {
+            loadedFeedOwner = owner
+        }
+    }
+
+    /// Purges the feed only when its owner really moved. A tokenless identity
+    /// scope posts this notification twice on every activation with no move.
+    private func handleDataContextDidChange() {
+        switch FeedOwner.change(from: loadedFeedOwner, to: currentFeedOwner) {
+        case .undetermined:
+            LoggingService.shared.debug("Data context notification while the identity is unresolved, keeping the feed", category: .general)
+        case .unchanged:
+            LoggingService.shared.debug("Data context notification with the same owner, keeping the feed", category: .general)
+            reloadIfEffectiveContextMoved()
+        case .changed:
+            reloadForContextChange()
+        }
+    }
+
     /// Drops what is on screen and reloads it for whatever context is current.
     private func reloadForContextChange() {
         feedCache.handleAccountChange()
@@ -1682,6 +1711,7 @@ struct SubscriptionsView: View {
 
     private func reload() {
         loadedContext = appEnvironment?.dataContextValidator.effectiveContext
+        recordFeedOwner()
 
         Task {
             guard let appEnvironment else { return }
@@ -1708,6 +1738,7 @@ struct SubscriptionsView: View {
         // of a session has to establish what is on screen, or the first status
         // change would look like a move and reload for nothing.
         loadedContext = appEnvironment.dataContextValidator.effectiveContext
+        recordFeedOwner()
 
         // For local account, just load from DataManager (fast)
         if appEnvironment.accountsManager.currentContext.isLocal {
