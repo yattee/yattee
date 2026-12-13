@@ -388,10 +388,11 @@ struct UnifiedTabView: View {
             // Before the remap, which may write the stack of `oldValue`.
             router.popToRoot(oldValue)
             ensureSelectionIsAvailable(visibleMainItems: visibleMainItems)
-            // Force any pushed TVSidebarDetailContainer (used by Settings
-            // sub-pages and similar detail screens) to dismiss. Without this,
-            // tvOS's sidebarAdaptable TabView leaves the previously-pushed
-            // detail visible until the user manually presses Menu.
+            // Force any pushed TVSidebarDetailContainer to dismiss. Without
+            // this, tvOS's sidebarAdaptable TabView leaves the previously-pushed
+            // detail visible until the user manually presses Menu. Settings and
+            // Remote Control pages ignore it: popToRoot above rebuilds their
+            // stack (NavigationRouter.stackIdentity).
             NotificationCenter.default.post(name: .yatteeTVForcePopDetail, object: nil)
         }
         .onChange(of: sidebarManager.sortedSourceItems) { _, items in
@@ -521,10 +522,14 @@ struct UnifiedTabView: View {
 
         case .settings:
             Tab(value: SidebarItem.settings) {
-                NavigationStack(path: router.path(for: .settings)) {
+                // No router path: Settings pushes its pages with
+                // view-destination links, and a path-bound stack dropped them
+                // on every tab view redraw (NavigationRouter.sectionsWithOwnStack).
+                NavigationStack {
                     SettingsView()
                         .withNavigationDestinations()
                 }
+                .id(router.stackIdentity(for: .settings))
             } label: {
                 Label(SidebarItem.settings.title, systemImage: SidebarItem.settings.systemImage)
             }
@@ -546,7 +551,10 @@ struct UnifiedTabView: View {
 
         case .remoteControl:
             Tab(value: SidebarItem.remoteControl) {
-                NavigationStack(path: router.path(for: .remoteControl)) {
+                // No router path: a device's remote opens with a
+                // view-destination link, which a path-bound stack drops on a
+                // tab view redraw (NavigationRouter.sectionsWithOwnStack).
+                NavigationStack {
                     TVSidebarDetailContainer(
                         systemImage: SidebarItem.remoteControl.systemImage,
                         title: SidebarItem.remoteControl.title
@@ -555,6 +563,7 @@ struct UnifiedTabView: View {
                     }
                     .withNavigationDestinations()
                 }
+                .id(router.stackIdentity(for: .remoteControl))
             } label: {
                 Label(SidebarItem.remoteControl.title, systemImage: SidebarItem.remoteControl.systemImage)
             }
