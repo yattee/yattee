@@ -708,6 +708,20 @@ final class MPVClient: @unchecked Sendable {
                 setStringArrayPropertyUnsafe("http-header-fields", [])
             }
 
+            // googlevideo.com serves an open-ended request ("bytes=0-") at about
+            // real-time speed, but a bounded range at full speed: measured
+            // 2.5 Mbit/s against 86 Mbit/s on the same stream link. FFmpeg's
+            // request_size splits each HTTP read into bounded ranges. The value
+            // is set per load, like the headers above, and holds until the next
+            // load: in a googlevideo load it also covers every other stream that
+            // mpv opens, such as a caption. Loads with no googlevideo stream get
+            // no change.
+            let lavfOptions = Self.streamLavfOptions(video: url, audio: audioURL)
+            setPropertyUnsafe("stream-lavf-o", lavfOptions)
+            if !lavfOptions.isEmpty {
+                logDebug("FFmpeg stream options for this load", details: lavfOptions)
+            }
+
             // Determine what to load
             // NOTE: EDL mode doesn't work with HTTP headers - the http-header-fields property
             // only applies to the EDL URL itself, not to the embedded stream URLs.
@@ -748,6 +762,43 @@ final class MPVClient: @unchecked Sendable {
             log("Command", details: args.joined(separator: " "))
             try commandThrowingUnsafe(args)
         }
+    }
+
+    // MARK: - Stream Request Size
+
+    /// The size of each HTTP range request to a throttling host: 10 MiB, the
+    /// chunk size that measured at full speed.
+    static let throttledHostRequestSize = 10 * 1024 * 1024
+
+    /// Whether a host serves open-ended requests slowly and bounded ranges
+    /// fast. Only googlevideo.com is measured to do this.
+    static func isThrottlingHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "googlevideo.com" || host.hasSuffix(".googlevideo.com")
+    }
+
+    /// The `stream-lavf-o` value for one load: bounded range requests when
+    /// the video or the audio comes from a throttling host, otherwise empty,
+    /// which clears a value left by the previous load.
+    ///
+    /// With bounded ranges, a seek made when little of the current range is
+    /// left takes FFmpeg's soft-seek path, which keeps the open connection. A
+    /// googlevideo link redirects to another host, and on a seek FFmpeg
+    /// (n8.1.2, http.c) goes back to the original link but sends that request
+    /// down the redirected host's connection, which answers 400. The video
+    /// track then stops while the separate audio plays on.
+    /// `reconnect_on_http_error=400` closes that connection and requests again
+    /// on a new one, which follows the redirect.
+    ///
+    /// The retry also covers the first open and every next-range request. A
+    /// 400 that persists fails after about 11 s on the first open or a seek.
+    /// On a next-range request it now takes about 66 s, up from about 11 s,
+    /// because the 400 retry runs in each pass of FFmpeg's read reconnect
+    /// loop, which mpv turns on with `reconnect=1`. `reconnect_max_retries`
+    /// would cap it, but it also caps that loop.
+    static func streamLavfOptions(video: URL, audio: URL?) -> String {
+        let throttled = isThrottlingHost(video) || audio.map(isThrottlingHost) == true
+        return throttled ? "request_size=\(throttledHostRequestSize),reconnect_on_http_error=400" : ""
     }
 
     /// Pending audio URL to be added after file loads (accessed only on mpvQueue).
